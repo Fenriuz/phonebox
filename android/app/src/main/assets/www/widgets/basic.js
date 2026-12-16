@@ -243,7 +243,7 @@ W.media = {
     };
     let artKey = '', volTimer = 0, volumeRelease = 0, stateGen = 0;
     // a cover that finishes loading after the media went idle (empty artKey) stays hidden, under the placeholder
-    img.addEventListener('load', () => { if (!artKey) return; img.classList.add('on'); setArtColor(averageColor(img)); });
+    img.addEventListener('load', () => { if (!artKey) return; img.classList.add('on'); setArtColor(averageColor(img), img); });
     img.addEventListener('error', () => img.classList.remove('on'));
     const onPhoneSide = (sw = resolved(), m = sw.media) => !!m?.phone || source === 'phone' || sw.swapPhone;
     const usePhoneVolume = (sw = resolved(), m = sw.media) => onPhoneSide(sw, m) || isSilencingSpeakers();

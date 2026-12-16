@@ -1,0 +1,168 @@
+// The album art tint levels (#1802): display.artTint off / subtle (true, the old switch) / vivid / immersive, and a page's
+// own appearance.artTint. Subtle must stay today's glow; Vivid and Immersive draw the cover's main colours under the
+// theme's contrast bound and crossfade, except with Reduce motion or e-ink.
+const { test, expect } = require('@playwright/test');
+
+async function show(page, config = {}) {
+  await page.goto('/panel/style.css');
+  await page.evaluate((config) => {
+    localStorage.clear();
+    localStorage.setItem('pb-demo-config', JSON.stringify({ night: { enabled: false }, shortcuts: [], display: { idleReturnSec: 0 },
+      pages: [{ id: 'one', title: 'One', widgets: [{ id: 'note', type: 'note', x: 0, y: 0, w: 6, h: 6, options: { text: 'Tint sample' } }] }],
+      ...config }));
+  }, config);
+  await page.goto('/panel/');
+  await expect(page.locator('.w-note').first()).toBeVisible();
+}
+
+// a cover in two colours, pink and yellow, handed to the panel as the playing song's artwork
+const playCover = (page) => page.evaluate(async () => {
+  const c = document.createElement('canvas');
+  c.width = c.height = 40;
+  const g = c.getContext('2d');
+  g.fillStyle = '#ff4fa3'; g.fillRect(0, 0, 20, 40);
+  g.fillStyle = '#ffd60a'; g.fillRect(20, 0, 20, 40);
+  const img = new Image();
+  img.src = c.toDataURL();
+  await img.decode();
+  const { setArtColor, averageColor } = await import('/panel/main.js');
+  setArtColor(averageColor(img), img);
+  return averageColor(img);
+});
+
+const shownLayer = '.album-tint .at-layer.on';
+// the colours the shown layer paints, as [r, g, b, a]
+const stops = (page) => page.locator(shownLayer).evaluate((layer) => {
+  const s = getComputedStyle(layer);
+  return ((s.backgroundImage + ' ' + s.backgroundColor).match(/rgba?\([^)]+\)/g) || [])
+    .map((c) => { const v = c.match(/[\d.]+/g).map(Number); return v.length === 4 ? v : [...v, 1]; });
+});
+const lin = (c) => { c /= 255; return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; };
+const lum = ([r, g, b]) => 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+const hue = ([r, g, b]) => {
+  const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+  if (mx === mn) return 0;
+  const h = mx === r ? (g - b) / (mx - mn) : mx === g ? 2 + (b - r) / (mx - mn) : 4 + (r - g) / (mx - mn);
+  return (h * 60 + 360) % 360;
+};
+
+test('Subtle (the old switch on) keeps today\'s glow and draws no colours layer', async ({ page }) => {
+  await show(page, { display: { idleReturnSec: 0, artTint: true } });
+  const average = await playCover(page);
+  await expect(page.locator('body')).not.toHaveClass(/album-tint-on/);
+  await expect(page.locator(shownLayer)).toHaveCount(0);
+  expect(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--ambient').trim())).toBe(average);
+});
+
+test('Immersive paints the cover\'s colours, not their average, inside the contrast bound', async ({ page }) => {
+  await show(page, { display: { idleReturnSec: 0, artTint: 'immersive' } });
+  const average = await playCover(page);
+  await expect(page.locator('body')).toHaveClass(/album-tint-on/);
+  const colours = await stops(page);
+  const opaque = colours.filter((c) => c[3] >= 0.5);
+  // pink and yellow both, darkened: a magenta and an amber, where the average would be one orange
+  expect(opaque.some((c) => hue(c) >= 290 || hue(c) < 15)).toBe(true);
+  expect(opaque.some((c) => hue(c) >= 25 && hue(c) <= 80)).toBe(true);
+  // the default theme's --muted (#8a94a3) keeps 4.5:1 on every colour, bare and through a card (white at 4.5 %)
+  const max = (lum([138, 148, 163]) + 0.05) / 4.5 - 0.05;
+  for (const c of colours) {
+    const card = c.slice(0, 3).map((v) => v * (1 - 0.045) + 255 * 0.045);
+    expect(Math.max(lum(c), lum(card))).toBeLessThanOrEqual(max + 0.002);
+  }
+  // the accent-coloured text (the source label) takes a light shade of the main colour, not the average
+  const accent = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--ambient').trim());
+  expect(accent).not.toBe(average);
+  expect(lum(accent.split(',').map(Number))).toBeGreaterThan(0.35);
+});
+
+test('between two songs the colours wait for the next cover instead of falling back to the theme', async ({ page }) => {
+  await show(page, { display: { idleReturnSec: 0, artTint: 'immersive' } });
+  await playCover(page);
+  await expect(page.locator('body')).toHaveClass(/album-tint-on/);
+  const accent = () => page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--ambient').trim());
+  const before = { accent: await accent(), colours: JSON.stringify(await stops(page)) };
+  // the next song's title arrives first: the media widget clears the cover
+  await page.evaluate(async () => (await import('/panel/main.js')).setArtColor(null));
+  await page.waitForTimeout(800);
+  await expect(page.locator('body')).toHaveClass(/album-tint-on/);
+  expect(await accent()).toBe(before.accent);
+  // then its cover: straight to its colours
+  await page.evaluate(async () => {
+    const c = document.createElement('canvas'); c.width = c.height = 40;
+    const g = c.getContext('2d'); g.fillStyle = '#1f6feb'; g.fillRect(0, 0, 40, 40);
+    const img = new Image(); img.src = c.toDataURL(); await img.decode();
+    const { setArtColor, averageColor } = await import('/panel/main.js');
+    setArtColor(averageColor(img), img);
+  });
+  await expect.poll(async () => JSON.stringify(await stops(page))).not.toBe(before.colours);
+  await expect(page.locator('body')).toHaveClass(/album-tint-on/);
+  // no cover at all for longer (the music stopped): back to the theme
+  await page.evaluate(async () => (await import('/panel/main.js')).setArtColor(null));
+  await expect(page.locator('body')).not.toHaveClass(/album-tint-on/, { timeout: 6000 });
+});
+
+test('a page\'s own level follows the page on screen', async ({ page }) => {
+  await show(page, { display: { idleReturnSec: 0, artTint: true }, pages: [
+    { id: 'one', title: 'One', widgets: [{ id: 'n1', type: 'note', x: 0, y: 0, w: 6, h: 6, options: { text: 'One' } }] },
+    { id: 'music', title: 'Music', appearance: { artTint: 'immersive' }, widgets: [{ id: 'n2', type: 'note', x: 0, y: 0, w: 6, h: 6, options: { text: 'Music' } }] },
+  ] });
+  await playCover(page);
+  await expect(page.locator(shownLayer)).toHaveCount(0);
+  await page.evaluate(() => window.onAndroidKey('next'));
+  await expect(page.locator(shownLayer)).toHaveCount(1);
+  await expect(page.locator('body')).toHaveClass(/album-tint-on/);
+  await page.evaluate(() => window.onAndroidKey('prev'));
+  await expect(page.locator(shownLayer)).toHaveCount(0);
+  await expect(page.locator('body')).not.toHaveClass(/album-tint-on/);
+});
+
+test('a new cover fades in, but not with Reduce motion or on e-ink', async ({ page }) => {
+  await show(page, { display: { idleReturnSec: 0, artTint: 'vivid' } });
+  await playCover(page);
+  await expect(page.locator(shownLayer)).toHaveCSS('transition-duration', '1.2s');
+
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await expect(page.locator(shownLayer)).toHaveCSS('transition-duration', '0s');
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+
+  await show(page, { display: { idleReturnSec: 0, artTint: 'vivid', eInk: true } });
+  await playCover(page);
+  await expect(page.locator(shownLayer)).toHaveCSS('transition-duration', '0s');
+});
+
+test('on the white theme the colours are light enough for its dark text', async ({ page }) => {
+  await show(page, { display: { idleReturnSec: 0, theme: 'white', artTint: 'immersive' } });
+  await playCover(page);
+  const colours = (await stops(page)).filter((c) => c[3] >= 0.5);
+  const min = (lum([64, 64, 64]) + 0.05) * 4.5 - 0.05; // the white theme's --muted is #404040
+  for (const c of colours) expect(lum(c)).toBeGreaterThanOrEqual(min - 0.002);
+});
+
+test('Settings: the level reads and writes the old switch, and a page can choose its own', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 1000 });
+  await show(page, { display: { idleReturnSec: 0, artTint: false } });
+  const stored = () => page.evaluate(() => JSON.parse(localStorage.getItem('pb-demo-config')));
+  await page.goto('/settings/#general');
+  const level = page.locator('[data-bind="display.artTint"]');
+  await expect(level).toHaveValue('off');
+  for (const [choice, saved] of [['immersive', 'immersive'], ['subtle', true], ['off', false]]) {
+    await level.selectOption(choice);
+    await page.locator('#save').click();
+    await expect(page.locator('#save')).toBeDisabled();
+    expect((await stored()).display.artTint).toBe(saved);
+  }
+  // the global Appearance card has no tint of its own: Display holds the global level
+  await expect(page.locator('#appearanceSettings').getByRole('combobox', { name: 'Album art tint on this page' })).toHaveCount(0);
+
+  await page.goto('/settings/#pages');
+  await page.locator('#pageSettingsBtn').click();
+  const pageEditor = page.locator('details[aria-label="Page appearance"]');
+  await pageEditor.locator('summary').click();
+  await pageEditor.getByRole('combobox', { name: 'Album art tint on this page' }).selectOption('vivid');
+  await page.locator('.wb').first().click();
+  await page.locator('#widget-tab-appearance').click();
+  await expect(page.locator('details[aria-label="Widget appearance"]').getByRole('combobox', { name: 'Album art tint on this page' })).toHaveCount(0);
+  await page.locator('#save').click();
+  await expect(page.locator('#save')).toBeDisabled();
+  expect((await stored()).pages[0].appearance.artTint).toBe('vivid');
+});

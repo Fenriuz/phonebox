@@ -1661,7 +1661,7 @@ async function watchMedia(now = false, retry = false) {
 export let DEFAULT_AMBIENT = '45, 212, 191';
 export let artTint = true;
 export let currentArtColor = null;
-export const setArtColor = (c) => { currentArtColor = c; setAmbient(c); };
+export const setArtColor = (c, img = null) => { currentArtColor = c; currentArtImg = img; setAmbient(c); setAlbumArt(img); };
 export const hexToRgb = (hex) => { const m = /^#?([0-9a-f]{6})$/i.exec(hex || ''); if (!m) return null; const n = parseInt(m[1], 16); return `${n >> 16}, ${(n >> 8) & 255}, ${n & 255}`; };
 
 export function averageColor(img) {
@@ -1684,6 +1684,217 @@ export function averageColor(img) {
   } catch (_) { return null; }
 }
 export const setAmbient = (rgb) => document.documentElement.style.setProperty('--ambient', (artTint && rgb) || DEFAULT_AMBIENT);
+
+// ---------------------------------------------------------------- album art tint: Vivid and Immersive (#1802)
+// display.artTint, or a page's own appearance.artTint: off, subtle (the faint glow of the average colour above, as it
+// always was), vivid or immersive. These two take the cover's main colours: a small weighted k-means in OKLab (colourful
+// pixels count more, so a pink-and-yellow cover gives pink and yellow, not their muddy average), each colour kept at its
+// hue and moved in lightness until the theme's secondary text (--muted) keeps 4.5:1 on it, on the bare background and
+// through a card. CSS gradients blend in sRGB, which never takes a mix past its extreme stops, so the bound holds
+// everywhere. Two layers crossfade on opacity; nothing moves once a fade is done, and nothing fades with Reduce motion,
+// e-ink or on the night screen (style.css).
+export const tintLevel = (v) => (v === false || v === 'off' ? 'off' : v === 'vivid' || v === 'immersive' ? v : 'subtle');
+let displayTint = 'subtle';
+let currentArtImg = null;
+/** The tint of the page on screen: its own (Page appearance) or Display's. */
+const shownTint = () => { const own = pages[curPage]?.appearance?.artTint; return own ? tintLevel(own) : displayTint; };
+const TINT_GLOWS = [[20, 30, 44, 80], [86, 18, 40, 72], [66, 95, 42, 76], [3, 98, 34, 62]]; // x %, y %, width %, height %
+const toLinear = (c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+const toGamma = (c) => { c = Math.min(1, Math.max(0, c)); return c <= 0.0031308 ? 12.92 * c : 1.055 * c ** (1 / 2.4) - 0.055; };
+function linearToOklab(r, g, b) {
+  const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
+  const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
+  const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+  return [0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s, 1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
+    0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s];
+}
+function oklabToLinear(L, a, b) {
+  const l = (L + 0.3963377774 * a + 0.2158037573 * b) ** 3, m = (L - 0.1055613458 * a - 0.0638541728 * b) ** 3;
+  const s = (L - 0.0894841775 * a - 1.2914855480 * b) ** 3;
+  return [4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s, -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+    -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s];
+}
+const clamp01 = (v) => Math.min(1, Math.max(0, v));
+const luminanceOf = ([r, g, b]) => 0.2126 * clamp01(r) + 0.7152 * clamp01(g) + 0.0722 * clamp01(b);
+const cssColour = (s) => {
+  const hex = /^#([0-9a-f]{6})$/i.exec(s.trim());
+  if (hex) { const n = parseInt(hex[1], 16); return [n >> 16, (n >> 8) & 255, n & 255]; }
+  return (s.match(/[\d.]+/g) || []).slice(0, 3).map(Number);
+};
+/** What the colours must keep, from the theme: light secondary text wants them dark, dark text (white theme) light. */
+// Read once per theme (applyDisplay): reading styles right after a cover changes --ambient forced a style recalculation,
+// about 30 ms on a small phone.
+let tintBoundsOf = null;
+function tintBounds() {
+  if (tintBoundsOf) return tintBoundsOf;
+  const css = getComputedStyle(document.body); // themes set their colours on <body> (body[data-theme="white"] …)
+  const muted = luminanceOf(cssColour(css.getPropertyValue('--muted') || '#8a94a3').map((c) => toLinear(c / 255)));
+  const card = (css.getPropertyValue('--card-rgb') || '255, 255, 255').split(',').map((c) => Number(c) / 255);
+  const alpha = clamp01(Number.parseFloat(css.getPropertyValue('--card-alpha')) || 0);
+  const lightText = muted > 0.18;
+  tintBoundsOf = { lightText, card, alpha, max: (muted + 0.05) / 4.5 - 0.05, min: (muted + 0.05) * 4.5 - 0.05 };
+  return tintBoundsOf;
+}
+const inGamut = (lin) => lin.every((c) => c >= -1e-4 && c <= 1 + 1e-4);
+/** True when the colour keeps the bound on the bare background and seen through a card (blended in sRGB). */
+function keepsBound(lin, b) {
+  const under = luminanceOf(lin.map((c, i) => toLinear(toGamma(c) * (1 - b.alpha) + b.card[i] * b.alpha)));
+  return b.lightText ? Math.max(luminanceOf(lin), under) <= b.max : Math.min(luminanceOf(lin), under) >= b.min;
+}
+/** The colour of this OKLab lightness and hue with as much chroma as sRGB shows, moved in lightness to the bound: the
+ * lightness is searched by halving (darker for light text, lighter for dark text), not stepped. */
+function fitColour(L, hue, chroma, b) {
+  const at = (l) => {
+    let lo = 0, hi = chroma;
+    for (let j = 0; j < 14; j++) { const mid = (lo + hi) / 2; if (inGamut(oklabToLinear(l, mid * Math.cos(hue), mid * Math.sin(hue)))) lo = mid; else hi = mid; }
+    return [l, lo * Math.cos(hue), lo * Math.sin(hue)];
+  };
+  let lab = at(L);
+  if (keepsBound(oklabToLinear(...lab), b)) return lab;
+  let ok = b.lightText ? 0 : 1, bad = L; // ok always keeps the bound (black, or white)
+  lab = at(ok);
+  for (let i = 0; i < 12; i++) {
+    const mid = (ok + bad) / 2, candidate = at(mid);
+    if (keepsBound(oklabToLinear(...candidate), b)) { ok = mid; lab = candidate; } else bad = mid;
+  }
+  return lab;
+}
+const labDistance = (p, q) => 0.5 * (p[0] - q[0]) ** 2 + (p[1] - q[1]) ** 2 + (p[2] - q[2]) ** 2;
+let paletteOf = { src: '', colours: null };
+/** Up to four OKLab colours that describe the cover, most important first; null when it cannot be read. */
+function albumPalette(img) {
+  const src = img.currentSrc || img.src;
+  if (paletteOf.src === src) return paletteOf.colours;
+  let colours = null;
+  try {
+    const n = 24, c = document.createElement('canvas');
+    c.width = c.height = n;
+    const g = c.getContext('2d', { willReadFrequently: true }); // read back on the CPU: a GPU readback cost ~9 ms there
+    g.drawImage(img, 0, 0, n, n);
+    const d = g.getImageData(0, 0, n, n).data, points = [];
+    for (let i = 0; i < d.length; i += 4) {
+      const lab = linearToOklab(toLinear(d[i] / 255), toLinear(d[i + 1] / 255), toLinear(d[i + 2] / 255));
+      let w = 0.15 + Math.min(Math.hypot(lab[1], lab[2]), 0.3) * 6; // colourful pixels say more about the mood
+      if (lab[0] < 0.12 || lab[0] > 0.97) w *= 0.3; // near-black and near-white ones less
+      points.push([lab, w]);
+    }
+    const centres = [points.reduce((best, p) => (p[1] > best[1] ? p : best))[0]];
+    while (centres.length < 5) centres.push(points.reduce((best, p) => {
+      const score = p[1] * Math.min(...centres.map((k) => labDistance(p[0], k)));
+      return score > best[0] ? [score, p[0]] : best;
+    }, [-1, null])[1]);
+    let sums = [];
+    for (let it = 0; it < 10; it++) {
+      sums = centres.map(() => [0, 0, 0, 0]);
+      for (const [lab, w] of points) {
+        let best = 0;
+        for (let k = 1; k < centres.length; k++) if (labDistance(lab, centres[k]) < labDistance(lab, centres[best])) best = k;
+        const s = sums[best]; s[0] += lab[0] * w; s[1] += lab[1] * w; s[2] += lab[2] * w; s[3] += w;
+      }
+      sums.forEach((s, k) => { if (s[3]) centres[k] = [s[0] / s[3], s[1] / s[3], s[2] / s[3]]; });
+    }
+    const merged = [];
+    centres.map((k, i) => [k, sums[i][3]]).filter(([, w]) => w).sort((x, y) => y[1] - x[1])
+      .forEach(([k]) => { if (merged.every((m) => labDistance(k, m) > 0.0025)) merged.push(k); });
+    const colourful = merged.filter((k) => Math.hypot(k[1], k[2]) > 0.035);
+    colours = (colourful.length ? colourful : merged).slice(0, 4);
+  } catch (_) { colours = null; } // a cover from another origin without CORS taints the canvas: the glow stays subtle
+  paletteOf = { src, colours };
+  return colours;
+}
+const cssRgb = (lab, alpha = 1) => {
+  const [r, g, b] = oklabToLinear(...lab).map((v) => Math.round(toGamma(v) * 255));
+  return alpha === 1 ? `rgb(${r}, ${g}, ${b})` : `rgba(${r}, ${g}, ${b}, ${alpha})`;
+};
+const hueOf = (lab) => Math.atan2(lab[2], lab[1]);
+const chromaOf = (lab) => Math.hypot(lab[1], lab[2]);
+/** The page background for these cover colours: soft glows, Immersive also on a base of the main colour. */
+function albumBackground(colours, level, b) {
+  const lightness = b.lightText ? [0.45, 0.42, 0.39, 0.43] : [0.86, 0.89, 0.92, 0.88];
+  const glows = colours.map((k, i) => fitColour(lightness[i], hueOf(k), chromaOf(k) > 0.035 ? Math.min(Math.max(chromaOf(k) * 1.35, 0.07), 0.22) : chromaOf(k), b));
+  const first = glows[0];
+  while (glows.length < 3) glows.push(fitColour(first[0] + (b.lightText ? -0.05 : 0.03) * glows.length, hueOf(first), chromaOf(first) * 0.8, b));
+  const strength = level === 'immersive' ? 1 : 0.6;
+  const layers = glows.map((k, i) => {
+    const [x, y, w, h] = TINT_GLOWS[i];
+    return `radial-gradient(ellipse ${w}% ${h}% at ${x}% ${y}%, ${cssRgb(k, strength)} 0%, ${cssRgb(k, strength * 0.55)} 40%, ${cssRgb(k, 0)} 100%)`;
+  });
+  if (level === 'immersive') layers.push(cssRgb(fitColour(b.lightText ? 0.10 : 0.97, hueOf(first), chromaOf(first) * 0.7, b)));
+  return layers.join(', ');
+}
+/** The accent (--ambient: the source label, rings, the page dots) over these colours: the main colour's hue, as light
+ * (or dark, on light colours) as it needs to read on them. The average colour can be the background's own hue. */
+function albumAccent(colours, b) {
+  const k = colours[0], c = Math.min(chromaOf(k), 0.12);
+  const lab = [b.lightText ? 0.8 : 0.42, c * Math.cos(hueOf(k)), c * Math.sin(hueOf(k))];
+  return oklabToLinear(...lab).map((v) => Math.round(toGamma(v) * 255)).join(', ');
+}
+let tintLayers = null, tintFront = 0, tintCss = '', tintAccent = '';
+let tintWork = 0, tintHold = 0;
+// A new song reaches the panel a moment before its cover, and the media widget clears the cover in between: the colours
+// and their accent wait this long for the next cover, so a song change goes from one cover's colours straight to the
+// next instead of through the theme's accent. Without a new cover by then (the music stopped), they fade to the theme.
+const TINT_HOLD_MS = 3000;
+/** Crossfades to this background ('' = none): the fade starts two frames after it is set, without forcing a layout. */
+function showTint(css, work) {
+  if (css === tintCss) return;
+  tintCss = css;
+  if (!tintLayers) {
+    const box = document.createElement('div');
+    box.className = 'album-tint';
+    box.setAttribute('aria-hidden', 'true');
+    tintLayers = [document.createElement('div'), document.createElement('div')];
+    tintLayers.forEach((l) => { l.className = 'at-layer'; box.append(l); });
+    document.body.prepend(box);
+  }
+  const next = tintLayers[1 - tintFront], previous = tintLayers[tintFront];
+  tintFront = 1 - tintFront;
+  next.style.background = css || 'none';
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    if (work !== tintWork) return;
+    document.body.classList.toggle('album-tint-on', !!css);
+    next.classList.toggle('on', !!css);
+    previous.classList.remove('on');
+  }));
+}
+/** Draws the colours of this cover for the page on screen (none below Vivid, or without a cover), crossfading. The
+ * colours are worked out in a task after the cover's own load, so the new cover is painted first (on a small phone the
+ * work and a forced layout each cost tens of ms in the cover's own frame). A newer cover or page change supersedes one
+ * still pending. */
+function setAlbumArt(img) {
+  const level = shownTint();
+  const vivid = level === 'vivid' || level === 'immersive';
+  if (!vivid && !tintLayers) return;
+  clearTimeout(tintHold);
+  const work = ++tintWork;
+  if (vivid && !img && tintCss) {
+    // the cover went away: keep the colours, and their accent (setAmbient() has just put the theme's back)
+    if (tintAccent) document.documentElement.style.setProperty('--ambient', tintAccent);
+    tintHold = setTimeout(() => {
+      if (work !== tintWork) return;
+      tintAccent = '';
+      setAmbient(currentArtColor);
+      showTint('', work);
+    }, TINT_HOLD_MS);
+    return;
+  }
+  setTimeout(() => {
+    if (work !== tintWork) return;
+    const bounds = vivid && img ? tintBounds() : null;
+    const colours = bounds ? albumPalette(img) : null;
+    const css = colours?.length ? albumBackground(colours, level, bounds) : '';
+    tintAccent = css ? albumAccent(colours, bounds) : '';
+    if (tintAccent) document.documentElement.style.setProperty('--ambient', tintAccent); // after setAmbient()'s average
+    showTint(css, work);
+  }, 0);
+}
+/** The page on screen changed (or its settings did): its tint level, with the glow and the colours that go with it. */
+export function syncArtTint() {
+  const was = artTint;
+  artTint = shownTint() !== 'off';
+  if (was !== artTint) setAmbient(artTint ? currentArtColor : null);
+  setAlbumArt(currentArtImg);
+}
 
 /** The empty media card. A function, not a constant: its texts are translated when the widget is built. */
 export const mediaHtml = () => `
@@ -3610,6 +3821,7 @@ export function onScroll() {
   updateDots();
   flashTitle();
   setActive();
+  syncArtTint(); // a page may have its own album art tint
   if (sheet) closeSheet();
   if (pageOf('procs')) loadProcs();
   watchMedia(true);
@@ -4827,8 +5039,11 @@ export function applyDisplay() {
   const beforeTint = artTint;
   DEFAULT_AMBIENT = accent || (theme === 'instrument' ? '255, 106, 43' : theme === 'terminal' ? '51, 255, 102' : '45, 212, 191');
   document.documentElement.style.setProperty('--accent', `rgb(${DEFAULT_AMBIENT})`);
-  artTint = d.artTint !== false;
+  displayTint = tintLevel(d.artTint);
+  tintBoundsOf = null; // the theme may have changed its text colours: read them again
+  artTint = shownTint() !== 'off';
   if (before !== DEFAULT_AMBIENT || beforeTint !== artTint || !artTint) setAmbient(artTint ? currentArtColor : null);
+  setAlbumArt(currentArtImg); // the level or the theme (its text colour) may have changed
   applyWallpaper(d.wallpaper);
   applyCustomFont();
   const fill = d.widgetFill ?? 100;
