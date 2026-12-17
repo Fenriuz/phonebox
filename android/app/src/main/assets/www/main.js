@@ -1690,14 +1690,19 @@ export const setAmbient = (rgb) => document.documentElement.style.setProperty('-
 // always was), vivid or immersive. These two take the cover's main colours: a small weighted k-means in OKLab (colourful
 // pixels count more, so a pink-and-yellow cover gives pink and yellow, not their muddy average), each colour kept at its
 // hue and moved in lightness until the theme's secondary text (--muted) keeps 4.5:1 on it, on the bare background and
-// through a card. CSS gradients blend in sRGB, which never takes a mix past its extreme stops, so the bound holds
-// everywhere. Two layers crossfade on opacity; nothing moves once a fade is done, and nothing fades with Reduce motion,
-// e-ink or on the night screen (style.css).
+// through a card. CSS gradients blend in sRGB, which never makes a mix lighter than its lightest stop, so with light text
+// the bound holds everywhere; with dark text two overlapping glows of different hues can come out a little darker than
+// either, so that side keeps 4.7:1. Two layers crossfade on opacity; nothing moves once a fade is done, and nothing
+// fades with Reduce motion or on the night screen (style.css). E-ink draws no colours at all: gradients band there, so
+// Vivid and Immersive show as Subtle.
 export const tintLevel = (v) => (v === false || v === 'off' ? 'off' : v === 'vivid' || v === 'immersive' ? v : 'subtle');
 let displayTint = 'subtle';
 let currentArtImg = null;
-/** The tint of the page on screen: its own (Page appearance) or Display's. */
-const shownTint = () => { const own = pages[curPage]?.appearance?.artTint; return own ? tintLevel(own) : displayTint; };
+/** The tint of the page on screen: its own (Page appearance) or Display's; on e-ink never more than Subtle. */
+const shownTint = () => {
+  const own = pages[curPage]?.appearance?.artTint, level = own ? tintLevel(own) : displayTint;
+  return eInk && (level === 'vivid' || level === 'immersive') ? 'subtle' : level;
+};
 const TINT_GLOWS = [[20, 30, 44, 80], [86, 18, 40, 72], [66, 95, 42, 76], [3, 98, 34, 62]]; // x %, y %, width %, height %
 const toLinear = (c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
 const toGamma = (c) => { c = Math.min(1, Math.max(0, c)); return c <= 0.0031308 ? 12.92 * c : 1.055 * c ** (1 / 2.4) - 0.055; };
@@ -1732,7 +1737,8 @@ function tintBounds() {
   const card = (css.getPropertyValue('--card-rgb') || '255, 255, 255').split(',').map((c) => Number(c) / 255);
   const alpha = clamp01(Number.parseFloat(css.getPropertyValue('--card-alpha')) || 0);
   const lightText = muted > 0.18;
-  tintBoundsOf = { lightText, card, alpha, max: (muted + 0.05) / 4.5 - 0.05, min: (muted + 0.05) * 4.5 - 0.05 };
+  // dark text gets a margin (4.7:1): two light glows of different hues mixed in sRGB can be a little darker than either
+  tintBoundsOf = { lightText, card, alpha, max: (muted + 0.05) / 4.5 - 0.05, min: (muted + 0.05) * 4.7 - 0.05 };
   return tintBoundsOf;
 }
 const inGamut = (lin) => lin.every((c) => c >= -1e-4 && c <= 1 + 1e-4);
@@ -1864,6 +1870,7 @@ function showTint(css, work) {
 function setAlbumArt(img) {
   const level = shownTint();
   const vivid = level === 'vivid' || level === 'immersive';
+  if (!vivid && tintAccent) { tintAccent = ''; setAmbient(currentArtColor); } // below Vivid: Subtle's average, or Off's accent
   if (!vivid && !tintLayers) return;
   clearTimeout(tintHold);
   const work = ++tintWork;

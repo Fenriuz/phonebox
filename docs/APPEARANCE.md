@@ -37,10 +37,11 @@ background; a page can choose its own level under **Page appearance** (for examp
 - **Immersive**: the whole page in those colours.
 
 Vivid and Immersive keep the panel readable: each colour keeps its hue but is made dark enough (or, on a light theme,
-light enough) for the theme's grey text to keep a 4.5:1 contrast, on the bare background and through a widget card, and
-the source label and other accent-coloured text switch to a light (or dark) shade of the main colour. A new song fades
-in over about a second; with Reduce motion, e-ink or on the night screen it changes at once. Nothing is blurred or
-animated otherwise. A wallpaper or a page's photo background stays on top of the tint.
+light enough) for the theme's grey text to keep a 4.5:1 contrast (4.7:1 on a light theme, where two glows can overlap),
+on the bare background and through a widget card, and the source label and other accent-coloured text switch to a
+light (or dark) shade of the main colour. A new song fades in over about a second; with Reduce motion or on the night
+screen it changes at once. Nothing is blurred or animated otherwise. On e-ink, Vivid and Immersive show as Subtle:
+gradients band there. A wallpaper or a page's photo background stays on top of the tint.
 
 ## Presets and inheritance
 
