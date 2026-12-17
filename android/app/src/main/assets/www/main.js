@@ -1835,32 +1835,34 @@ function albumAccent(colours, b) {
   const lab = [b.lightText ? 0.8 : 0.42, c * Math.cos(hueOf(k)), c * Math.sin(hueOf(k))];
   return oklabToLinear(...lab).map((v) => Math.round(toGamma(v) * 255)).join(', ');
 }
-let tintLayers = null, tintFront = 0, tintCss = '', tintAccent = '';
+let tintLayers = null, tintFront = 0, tintCss = '', tintShown = '', tintAccent = ''; // tintCss is set, tintShown faded in
 let tintWork = 0, tintHold = 0;
 // A new song reaches the panel a moment before its cover, and the media widget clears the cover in between: the colours
 // and their accent wait this long for the next cover, so a song change goes from one cover's colours straight to the
 // next instead of through the theme's accent. Without a new cover by then (the music stopped), they fade to the theme.
 const TINT_HOLD_MS = 3000;
-/** Crossfades to this background ('' = none): the fade starts two frames after it is set, without forcing a layout. */
+/** Crossfades to this background ('' = none): the fade starts two frames after it is set, without forcing a layout. A
+ * fade that newer work (a page change) cancelled before it started starts again when that work asks for the same one. */
 function showTint(css, work) {
-  if (css === tintCss) return;
-  tintCss = css;
-  if (!tintLayers) {
-    const box = document.createElement('div');
-    box.className = 'album-tint';
-    box.setAttribute('aria-hidden', 'true');
-    tintLayers = [document.createElement('div'), document.createElement('div')];
-    tintLayers.forEach((l) => { l.className = 'at-layer'; box.append(l); });
-    document.body.prepend(box);
-  }
-  const next = tintLayers[1 - tintFront], previous = tintLayers[tintFront];
-  tintFront = 1 - tintFront;
-  next.style.background = css || 'none';
+  if (css !== tintCss) {
+    tintCss = css;
+    if (!tintLayers) {
+      const box = document.createElement('div');
+      box.className = 'album-tint';
+      box.setAttribute('aria-hidden', 'true');
+      tintLayers = [document.createElement('div'), document.createElement('div')];
+      tintLayers.forEach((l) => { l.className = 'at-layer'; box.append(l); });
+      document.body.prepend(box); // before a wallpaper, which stays on top (applyWallpaper() puts a new one after it)
+    }
+    tintFront = 1 - tintFront;
+    tintLayers[tintFront].style.background = css || 'none';
+  } else if (css === tintShown) return;
   requestAnimationFrame(() => requestAnimationFrame(() => {
     if (work !== tintWork) return;
+    tintShown = css;
     document.body.classList.toggle('album-tint-on', !!css);
-    next.classList.toggle('on', !!css);
-    previous.classList.remove('on');
+    tintLayers[tintFront].classList.toggle('on', !!css);
+    tintLayers[1 - tintFront].classList.remove('on');
   }));
 }
 /** Draws the colours of this cover for the page on screen (none below Vivid, or without a cover), crossfading. The
@@ -1872,19 +1874,21 @@ function setAlbumArt(img) {
   const vivid = level === 'vivid' || level === 'immersive';
   if (!vivid && tintAccent) { tintAccent = ''; setAmbient(currentArtColor); } // below Vivid: Subtle's average, or Off's accent
   if (!vivid && !tintLayers) return;
-  clearTimeout(tintHold);
   const work = ++tintWork;
   if (vivid && !img && tintCss) {
-    // the cover went away: keep the colours, and their accent (setAmbient() has just put the theme's back)
+    // the cover went away: keep the colours, and their accent (setAmbient() has just put the theme's back), for
+    // TINT_HOLD_MS from when it went; a page change meanwhile does not start the wait again
     if (tintAccent) document.documentElement.style.setProperty('--ambient', tintAccent);
-    tintHold = setTimeout(() => {
-      if (work !== tintWork) return;
+    if (!tintHold) tintHold = setTimeout(() => {
+      tintHold = 0;
       tintAccent = '';
       setAmbient(currentArtColor);
-      showTint('', work);
+      showTint('', ++tintWork);
     }, TINT_HOLD_MS);
     return;
   }
+  clearTimeout(tintHold);
+  tintHold = 0;
   setTimeout(() => {
     if (work !== tintWork) return;
     const bounds = vivid && img ? tintBounds() : null;
@@ -4897,7 +4901,9 @@ function applyWallpaper(w = {}) {
     el = document.createElement('div');
     el.id = 'wallpaper';
     el.setAttribute('aria-hidden', 'true');
-    document.body.prepend(el);
+    // after the album art tint (#1802), so the wallpaper stays on top of it whichever came first
+    const tint = document.querySelector('body > .album-tint');
+    if (tint) tint.after(el); else document.body.prepend(el);
   }
   const num = (v, def, max) => (Number.isFinite(+v) && v !== null && v !== '' ? Math.min(max, Math.max(0, +v)) : def);
   el.style.setProperty('--wp-dim', String(num(w.dim, 45, 90) / 100));
@@ -5014,7 +5020,11 @@ function repaintWidgets(theme) {
   setActive();
 }
 function systemThemeChanged() {
-  if (cfg.display?.theme === 'system') repaintWidgets(applyTheme());
+  if (cfg.display?.theme !== 'system') return;
+  const before = document.body.dataset.theme, name = applyTheme();
+  // the album art colours are fitted to the theme's text colour: work them out again for the new one
+  if (name !== before) { tintBoundsOf = null; setAlbumArt(currentArtImg); }
+  repaintWidgets(name);
 }
 window.onAndroidTheme = systemThemeChanged;
 if (lightQuery?.addEventListener) lightQuery.addEventListener('change', systemThemeChanged);
