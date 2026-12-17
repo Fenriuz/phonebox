@@ -1,4 +1,4 @@
-import { $, API, D, LEVEL_COLOR, alarmWake, isWorkBuddyApproval, approvals, lightOf, phoneMediaArt, phoneMediaControl, phoneMediaPlayers, phoneMediaPlayerIcon, selectPhoneMediaPlayer, openPhoneMediaPlayer, setPhoneMediaPlayerOrder, phoneAudio, phoneMute, phoneVolume, resolveMedia, setMediaChoice, LOCALE, mediaHtml, METRICS, PANEL_HEADERS, PREVIEW, Q_STYLE, S_ORDER, agentClock, ago, api, bridge, averageColor, buildLayout, buzz, cfg, chime, cfgVersion, chart, whiteChartDash, color, cssVar, currentProcessesSort, emit, fillIcon, fmtClock, clockPeriod, fmtDur, fmtHM, fmtMem, fmtReset, fmtTime, fmtValue, gotoProcesses, gpuMem, gpusOf, h, en, haptic, hasProcessesPage, hist, hour12, icon, keyButton, setKeyFace, labelled, levelOf, mediaPosMs, metricText, online, openSheet, paceInfo, pad, prRow, pushView, quotaProviders, quotaWanted, r1, swapGb, registerProcessesSorter, renderStatus, ringSvg, setArtColor, configMark, configReadSince, localWriteStored, setMediaState, setVolDragging, shortDur, shortGpu, cpuModel, cpuSensors, gpuFan, gpuPower, store, t, tick, toast, volDragging, wxBlock, wxDeg, wxIcon, emo, rich, tp, tpv, quotaText, providersFor, pages, curPage, mainCount, gotoPageRef, tapPlayPause, endPlayHold, seekMedia } from '../main.js';
+import { $, API, D, LEVEL_COLOR, alarmWake, isWorkBuddyApproval, approvals, lightOf, phoneMediaArt, phoneMediaControl, phoneMediaPlayers, phoneMediaPlayerIcon, selectPhoneMediaPlayer, openPhoneMediaPlayer, setPhoneMediaPlayerOrder, phoneAudio, phoneMute, phoneVolume, resolveMedia, setMediaChoice, LOCALE, mediaHtml, METRICS, PANEL_HEADERS, PREVIEW, Q_STYLE, S_ORDER, agentClock, ago, api, bridge, averageColor, buildLayout, buzz, cfg, chime, cfgVersion, chart, whiteChartDash, color, cssVar, currentProcessesSort, emit, fillIcon, fmtClock, clockPeriod, fmtDur, fmtHM, fmtMem, fmtReset, fmtTime, fmtValue, gotoProcesses, gpuMem, gpusOf, h, en, haptic, hasProcessesPage, hist, hour12, icon, keyButton, setKeyFace, labelled, levelOf, mediaPosMs, metricText, online, openSheet, paceInfo, pad, prRow, pushView, quotaProviders, quotaWanted, r1, swapGb, registerProcessesSorter, renderStatus, ringSvg, setArtColor, releaseArt, configMark, configReadSince, localWriteStored, setMediaState, setVolDragging, shortDur, shortGpu, cpuModel, cpuSensors, gpuFan, gpuPower, store, t, tick, toast, volDragging, wxBlock, wxDeg, wxIcon, emo, rich, tp, tpv, quotaText, providersFor, pages, curPage, mainCount, gotoPageRef, tapPlayPause, endPlayHold, seekMedia } from '../main.js';
 import { W } from '../registry.js';
 import { weekStartDay } from './time.js';
 import { invalidateDeckState, deckState, listenToggleButton, isSilencingSpeakers } from './controls.js';
@@ -243,7 +243,8 @@ W.media = {
     };
     let artKey = '', volTimer = 0, volumeRelease = 0, stateGen = 0;
     // a cover that finishes loading after the media went idle (empty artKey) stays hidden, under the placeholder; after
-    // the widget was taken away (destroy() empties artKey) it does not colour the page either
+    // the widget was taken away (destroy() empties artKey, and lets go of the colours of its cover) it does not colour
+    // the page either
     img.addEventListener('load', () => { if (!artKey) return; img.classList.add('on'); setArtColor(averageColor(img), img); });
     // a cover that fails to load counts as none: the previous song's colours go too (after the album tint's wait)
     img.addEventListener('error', () => { img.classList.remove('on'); if (artKey) setArtColor(null); });
@@ -787,7 +788,7 @@ W.media = {
           else { img.classList.remove('on'); setArtColor(null); }
         }
       },
-      destroy() { artKey = ''; dropBar(); dropVol(); endScrub(false); cancelVolumeDrag(); cancelPlayerDrag(false); listenParts?.destroy(); },
+      destroy() { artKey = ''; releaseArt(img); dropBar(); dropVol(); endScrub(false); cancelVolumeDrag(); cancelPlayerDrag(false); listenParts?.destroy(); },
     };
   },
 };

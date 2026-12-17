@@ -1662,6 +1662,9 @@ export let DEFAULT_AMBIENT = '45, 212, 191';
 export let artTint = true;
 export let currentArtColor = null;
 export const setArtColor = (c, img = null) => { currentArtColor = c; currentArtImg = img; setAmbient(c); setAlbumArt(img); };
+/** A media widget is going away (destroy()): its cover stops colouring the page at Vivid and Immersive, after the wait
+ * for a next cover, so a rebuilt widget that brings it back first leaves no flash. Subtle's glow stays as it was. */
+export const releaseArt = (img) => { if (img && img === currentArtImg) { currentArtImg = null; setAlbumArt(null); } };
 export const hexToRgb = (hex) => { const m = /^#?([0-9a-f]{6})$/i.exec(hex || ''); if (!m) return null; const n = parseInt(m[1], 16); return `${n >> 16}, ${(n >> 8) & 255}, ${n & 255}`; };
 
 export function averageColor(img) {
@@ -1835,14 +1838,17 @@ function albumAccent(colours, b) {
   const lab = [b.lightText ? 0.8 : 0.42, c * Math.cos(hueOf(k)), c * Math.sin(hueOf(k))];
   return oklabToLinear(...lab).map((v) => Math.round(toGamma(v) * 255)).join(', ');
 }
-let tintLayers = null, tintFront = 0, tintCss = '', tintShown = '', tintAccent = ''; // tintCss is set, tintShown faded in
+// tintFront: the layer on screen; tintCss: the background last set (on the other layer until it fades in), tintShown: the
+// one faded in; tintColours: the cover colours behind them, kept to fit again while a next cover is awaited
+let tintLayers = null, tintFront = 0, tintCss = '', tintShown = '', tintAccent = '', tintColours = null;
 let tintWork = 0, tintHold = 0;
 // A new song reaches the panel a moment before its cover, and the media widget clears the cover in between: the colours
 // and their accent wait this long for the next cover, so a song change goes from one cover's colours straight to the
 // next instead of through the theme's accent. Without a new cover by then (the music stopped), they fade to the theme.
 const TINT_HOLD_MS = 3000;
-/** Crossfades to this background ('' = none): the fade starts two frames after it is set, without forcing a layout. A
- * fade that newer work (a page change) cancelled before it started starts again when that work asks for the same one. */
+/** Crossfades to this background ('' = none): the fade starts two frames after it is set, without forcing a layout. It is
+ * always set on the hidden layer, so a newer one set before a fade starts never repaints the colours on screen. A fade
+ * that newer work (a page change) cancelled before it started starts again when that work asks for the same one. */
 function showTint(css, work) {
   if (css !== tintCss) {
     tintCss = css;
@@ -1854,12 +1860,12 @@ function showTint(css, work) {
       tintLayers.forEach((l) => { l.className = 'at-layer'; box.append(l); });
       document.body.prepend(box); // before a wallpaper, which stays on top (applyWallpaper() puts a new one after it)
     }
-    tintFront = 1 - tintFront;
-    tintLayers[tintFront].style.background = css || 'none';
+    tintLayers[1 - tintFront].style.background = css || 'none';
   } else if (css === tintShown) return;
   requestAnimationFrame(() => requestAnimationFrame(() => {
     if (work !== tintWork) return;
     tintShown = css;
+    tintFront = 1 - tintFront;
     document.body.classList.toggle('album-tint-on', !!css);
     tintLayers[tintFront].classList.toggle('on', !!css);
     tintLayers[1 - tintFront].classList.remove('on');
@@ -1872,28 +1878,35 @@ function showTint(css, work) {
 function setAlbumArt(img) {
   const level = shownTint();
   const vivid = level === 'vivid' || level === 'immersive';
+  const work = ++tintWork; // first: a task still pending for an earlier cover or level must not draw any more
   if (!vivid && tintAccent) { tintAccent = ''; setAmbient(currentArtColor); } // below Vivid: Subtle's average, or Off's accent
   if (!vivid && !tintLayers) return;
-  const work = ++tintWork;
-  if (vivid && !img && tintCss) {
-    // the cover went away: keep the colours, and their accent (setAmbient() has just put the theme's back), for
-    // TINT_HOLD_MS from when it went; a page change meanwhile does not start the wait again
+  // the cover went away: keep its colours, and their accent (setAmbient() has just put the theme's back), for
+  // TINT_HOLD_MS from when it went; a page change meanwhile does not start the wait again
+  const held = vivid && !img && !!tintColours;
+  if (held) {
     if (tintAccent) document.documentElement.style.setProperty('--ambient', tintAccent);
     if (!tintHold) tintHold = setTimeout(() => {
       tintHold = 0;
+      tintColours = null;
       tintAccent = '';
       setAmbient(currentArtColor);
       showTint('', ++tintWork);
     }, TINT_HOLD_MS);
-    return;
+  } else {
+    clearTimeout(tintHold);
+    tintHold = 0;
   }
-  clearTimeout(tintHold);
-  tintHold = 0;
   setTimeout(() => {
     if (work !== tintWork) return;
-    const bounds = vivid && img ? tintBounds() : null;
-    const colours = bounds ? albumPalette(img) : null;
-    const css = colours?.length ? albumBackground(colours, level, bounds) : '';
+    // a cover still loading (the media widget loads the next one into the same <img>) would read as black: the colours
+    // on screen stay, and its load brings it here again
+    if (img && !(img.complete && img.naturalWidth)) return;
+    // held colours are fitted again: the page's level or the theme may have changed meanwhile
+    const colours = vivid ? (img ? albumPalette(img) : tintColours) : null;
+    const bounds = colours?.length ? tintBounds() : null;
+    const css = bounds ? albumBackground(colours, level, bounds) : '';
+    tintColours = css ? colours : null;
     tintAccent = css ? albumAccent(colours, bounds) : '';
     if (tintAccent) document.documentElement.style.setProperty('--ambient', tintAccent); // after setAmbient()'s average
     showTint(css, work);

@@ -202,6 +202,112 @@ test('a wallpaper stays on top of the colours, also when it is set after them', 
   })).toBe(true);
 });
 
+test('a page change while the next cover is still loading keeps the colours on screen', async ({ page }) => {
+  // the media widget loads the next cover into the same <img>: read before it has loaded, it would come out black
+  await page.route('**/slow-cover.png', async (route) => {
+    await new Promise((r) => setTimeout(r, 2000));
+    await route.fulfill({ status: 200, contentType: 'image/png', body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64') });
+  });
+  await show(page, { display: { idleReturnSec: 0, artTint: 'immersive' } });
+  await page.evaluate(async () => {
+    const c = document.createElement('canvas'); c.width = c.height = 40;
+    const g = c.getContext('2d');
+    g.fillStyle = '#ff4fa3'; g.fillRect(0, 0, 20, 40); g.fillStyle = '#ffd60a'; g.fillRect(20, 0, 20, 40);
+    const img = new Image(); img.id = 'tint-cover'; img.src = c.toDataURL(); await img.decode();
+    window.tintCover = img;
+    const { setArtColor, averageColor } = await import('/panel/main.js');
+    setArtColor(averageColor(img), img);
+  });
+  await showsCover(page);
+  await page.evaluate(async () => {
+    window.tintCover.src = '/slow-cover.png';
+    (await import('/panel/main.js')).syncArtTint(); // a page change while it loads
+    await new Promise((r) => setTimeout(r, 500));
+  });
+  const opaque = (await stops(page)).filter((c) => c[3] >= 0.5);
+  expect(opaque.some(magenta) && opaque.some(amber)).toBe(true);
+});
+
+test('a level that drops before the first colours are drawn draws none', async ({ page }) => {
+  await show(page, { display: { idleReturnSec: 0, artTint: true } });
+  const result = await page.evaluate(async () => {
+    const c = document.createElement('canvas'); c.width = c.height = 40;
+    const g = c.getContext('2d');
+    g.fillStyle = '#ff4fa3'; g.fillRect(0, 0, 20, 40); g.fillStyle = '#ffd60a'; g.fillRect(20, 0, 20, 40);
+    const img = new Image(); img.src = c.toDataURL(); await img.decode();
+    const m = await import('/panel/main.js');
+    const layersBefore = document.querySelectorAll('.album-tint').length;
+    m.pages[m.curPage].appearance = { ...m.pages[m.curPage].appearance, artTint: 'immersive' };
+    m.setArtColor(m.averageColor(img), img); // its colours are worked out in a task
+    m.pages[m.curPage].appearance = { ...m.pages[m.curPage].appearance, artTint: 'subtle' };
+    m.syncArtTint(); // back to Subtle before that task ran
+    await new Promise((r) => setTimeout(r, 500));
+    return { layersBefore, layers: document.querySelectorAll('.album-tint').length, average: m.averageColor(img) };
+  });
+  expect(result.layersBefore).toBe(0);
+  expect(result.layers).toBe(0);
+  await expect(page.locator('body')).not.toHaveClass(/album-tint-on/);
+  expect(await ambient(page)).toBe(result.average);
+});
+
+test('a removed media widget lets its colours go, a rebuilt one keeps them', async ({ page }) => {
+  const layout = (widgets) => [{ id: 'm', title: 'M', widgets }];
+  const note = { id: 'note', type: 'note', x: 0, y: 0, w: 6, h: 2, options: { text: 'Music' } };
+  const media = { id: 'media', type: 'media', x: 0, y: 2, w: 6, h: 4, options: {} };
+  await show(page, { display: { idleReturnSec: 0, artTint: 'immersive' }, pages: layout([note, media]) });
+  await expect(page.locator('body')).toHaveClass(/album-tint-on/); // the demo song's cover
+  const relayout = (pages) => page.evaluate(async (pages) => {
+    const demo = JSON.parse(localStorage.getItem('pb-demo-config'));
+    demo.pages = pages;
+    localStorage.setItem('pb-demo-config', JSON.stringify(demo));
+    await (await import('/panel/main.js')).loadConfig();
+  }, pages);
+  // the layout is rebuilt with the media widget still in it: its new widget brings the cover back within the wait
+  await relayout(layout([{ ...note, options: { text: 'Music again' } }, media]));
+  await page.waitForTimeout(3800);
+  await expect(page.locator('body')).toHaveClass(/album-tint-on/);
+  // the media widget is removed: its colours go after the wait
+  await relayout(layout([note]));
+  await expect(page.locator('.w-media')).toHaveCount(0);
+  await expect(page.locator('body')).not.toHaveClass(/album-tint-on/, { timeout: 6000 });
+});
+
+test('a newer cover before the fade starts does not repaint the colours on screen', async ({ page }) => {
+  await show(page, { display: { idleReturnSec: 0, artTint: 'immersive' } });
+  await playCover(page);
+  await showsCover(page);
+  const unchanged = await page.evaluate(async () => {
+    const cover = async (fill) => {
+      const c = document.createElement('canvas'); c.width = c.height = 40;
+      const g = c.getContext('2d'); g.fillStyle = fill; g.fillRect(0, 0, 40, 40);
+      const img = new Image(); img.src = c.toDataURL(); await img.decode(); return img;
+    };
+    const covers = [await cover('#1f6feb'), await cover('#2ea043')];
+    const { setArtColor, averageColor } = await import('/panel/main.js');
+    const onScreen = () => getComputedStyle(document.querySelector('.album-tint .at-layer.on')).backgroundImage;
+    const before = onScreen();
+    for (const img of covers) { setArtColor(averageColor(img), img); await new Promise((r) => setTimeout(r, 0)); }
+    return onScreen() === before; // two covers set within a frame: the layer on screen keeps its colours until the fade
+  });
+  expect(unchanged).toBe(true);
+});
+
+test('a theme change while the colours wait for the next cover fits them to the new theme', async ({ page }) => {
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await show(page, { display: { idleReturnSec: 0, theme: 'system', artTint: 'immersive' } });
+  await playCover(page);
+  await showsCover(page);
+  await page.evaluate(async () => (await import('/panel/main.js')).setArtColor(null)); // the next song, cover on its way
+  await page.emulateMedia({ colorScheme: 'light' });
+  await expect(page.locator('body')).toHaveAttribute('data-theme', 'white');
+  const min = (lum([64, 64, 64]) + 0.05) * 4.7 - 0.05;
+  // within the 3 s wait, not after it
+  await expect.poll(async () => {
+    const opaque = (await stops(page)).filter((c) => c[3] >= 0.5);
+    return opaque.length > 0 && opaque.every((c) => lum(c) >= min - 0.002);
+  }, { timeout: 2500 }).toBe(true);
+});
+
 test('a page\'s own level follows the page on screen', async ({ page }) => {
   await show(page, { display: { idleReturnSec: 0, artTint: true }, pages: [
     { id: 'one', title: 'One', widgets: [{ id: 'n1', type: 'note', x: 0, y: 0, w: 6, h: 6, options: { text: 'One' } }] },
