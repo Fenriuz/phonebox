@@ -13,6 +13,9 @@ async function show(page, config = {}) {
   }, config);
   await page.goto('/panel/');
   await expect(page.locator('.w-note').first()).toBeVisible();
+  // Until the config is applied the panel runs on its defaults, whose night screen is on from 00:30 to 07:30, and a
+  // key pressed then only wakes it (the CI runs in UTC, so this is a real time of day there): wait until it is off.
+  await expect(page.locator('body')).not.toHaveClass(/(^|\s)night(\s|$)/);
 }
 
 // a cover in two colours, pink and yellow, handed to the panel as the playing song's artwork
