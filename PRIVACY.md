@@ -130,6 +130,11 @@ Last updated: 2026-11-26 (PhoneBox 0.9.30).
   memory for as long as adb lists the phone, are not written to disk or the log, and go only to this computer's local
   port (never to a phone or over Wi-Fi). The Settings › Phones card shows each phone's app version, taken from the version
   the app sends in its own requests.
+- **Calendars of this Mac** (macOS, only for the calendars you add with Settings › Calendars › *Add a calendar of this
+  Mac*): the agent builds a small reader app, `PhoneBox Calendar.app`, in `calendar-reader` next to `config.json`, and
+  macOS asks once whether PhoneBox may read your calendars. Every 10 minutes it reads the next two weeks of the calendars
+  you picked (title, times, location); nothing in your calendars is changed. The events go to your paired phones like an
+  iCal feed's; the list of your calendars is shown only on this computer's settings page.
 - **Game library**: the Game library widget reads Steam's own files on this computer (the installed games' manifests,
   `localconfig.vdf` for when each was last played, covers from Steam's library cache, and the game running now). On
   Windows it also reads what the Epic Games Launcher (its manifests), the EA app, GOG Galaxy, Ubisoft Connect and the
@@ -145,6 +150,15 @@ Last updated: 2026-11-26 (PhoneBox 0.9.30).
   up to the drive's root and, on Windows, their owners and permissions, and refuses a program reached through a link or
   one that an account other than you, SYSTEM, Administrators or TrustedInstaller owns or could change; nothing of this
   is stored.
+- **Games**: the Games widget draws only what the companion PhoneBox Games Tab collector pushes to this computer's
+  agent over `/api/push` (the game in front, its FPS and play-time history, and the cover art addresses it found) and
+  the computer numbers the agent already sends to every panel. The collector itself is not part of PhoneBox: it
+  sends a Steam game's app id to Steam's store and a Microsoft Store app's package name (with the Windows display
+  language and region) to the Microsoft Store catalog to learn whether it is a game and to get its name and art, as
+  its own README describes; nothing else leaves this computer. With **Cover art** turned on, the phone loads
+  the covers from Steam's, Microsoft's and Epic's image servers (and only from those hosts); a Steam cover's
+  address contains its app id, so Steam's server can tell which game it is (a Microsoft or Epic cover's address
+  carries no Steam id); turn the option off to keep only the icons the collector pushes.
 - **Last Claude quota reading**: `claude-quota.json` next to the log (usage percentages and reset times, no token),
   so the panel can show the last values after a restart, and `claude-quota-schedule.json` (when the next check may
   run, the last error message and, after Anthropic refused a token, a 16-character hash of that token, never the token
@@ -339,6 +353,29 @@ Last updated: 2026-11-26 (PhoneBox 0.9.30).
   short name. The status is the one Cline wrote, but a session whose process is gone is not shown as running. Titles are
   read only while **Show Cline session titles on the phone** is also on, and with it
   off no title is kept or sent. Turning the setting off stops the scan and forgets what was read.
+- **Kiro sessions** (off by default; **Settings › General › Kiro sessions**): while enabled, the agent scans the
+  session folders under `~/.kiro/sessions` (or `KIRO_HOME`), which the Kiro IDE and CLI share, and the leases a
+  running Kiro writes under `~/.kiro/session-leases` (only the process id is kept, to tell a running session from a
+  closed one; the lease's token is never kept). For each session it reads the record (`session.json`: the id, the
+  model, the workspace folder and the times) and the end of its log (`messages.jsonl`), where it only looks at the
+  turn markers, the pending approvals, the name of the last tool and the session's credit and context counters. Only
+  those values are kept for the panel, with the name of the workspace folder and a short id as the row's name; the
+  prompts, the replies and the tool arguments never go on the row. Nothing is sent anywhere but to the paired phone.
+  The title Kiro wrote for a chat is read only while **Show Kiro session titles on the phone** is also on; with it off
+  no title is kept or sent. **Show the conversation on the phone** (also off by default) lets the phone ask for one
+  shown session's recent messages and steps when you open it: the agent then reads the end of that session's
+  `messages.jsonl` and sends your recent prompts (without the editor context, hook output and steering rules Kiro adds
+  to them), Kiro's replies and, for its last steps, the step's name with only a file name, the program a command
+  starts with or a web host; never the full command, file contents or tool results. Only a session the monitor shows
+  can be opened, from the folder it was found in. That text is held in memory for at most a minute after the last
+  request and is never written to disk. Turning a setting off stops the read and forgets what was read.
+- **Kiro quota** (off by default): Kiro is not in the default provider list, so nothing is read until you tick it in
+  an AI quotas or CodexBar widget, a Clock's status line or a Quota ring. While an enabled page shows Kiro quotas, the
+  agent reads, once a minute, the end of the Kiro IDE's own client log (`q-client.log`, under `%APPDATA%\Kiro\logs` on
+  Windows, `~/Library/Application Support/Kiro/logs` on macOS and `~/.config/Kiro/logs` on Linux) and takes the last
+  usage answer the IDE got from its service: the credits used, the limit, the reset date and the plan's name. PhoneBox
+  sends no request for it and never opens Kiro's sign-in or tokens; the other fields of that log line (account ids,
+  profile ARN) are not kept. The reading is as fresh as the IDE's last check, about once an hour while it runs.
 - **Pi and Gentle Shell permission prompts** (off by default; **Settings › General › AI coding agent permission
   prompts › Pi**): *Install hook* writes a small Pi extension (`phonebox-approvals.ts`) into the extensions folder of
   each agent folder on this computer that already exists (`~/.pi/agent`, or the folder `PI_CODING_AGENT_DIR` names,
@@ -555,12 +592,14 @@ Last updated: 2026-11-26 (PhoneBox 0.9.30).
   app name, one per line, no wildcards), the agent runs `dbus-monitor` on the D-Bus session bus for
   `org.freedesktop.Notifications.Notify` calls. While it runs it receives every app's Notify calls and drops, in memory,
   those of apps not on the list. For an allowed app it sends the notification's title, text and app name, plus the app's
-  icon when the notification names a small PNG file on this computer, only to paired phones over USB or the paired Wi-Fi
+  icon or, with **Title only** off, the picture of its own (the `image-path` hint) when the notification names a small PNG
+  file on this computer (a path, or a `file://` address with no host or with `localhost`; a link, a file over 32 KB or a picture over
+  256 pixels is skipped; the raw `image-data` hint is not read), only to paired phones over USB or the paired Wi-Fi
   link, marked as coming from the computer; for about a minute after it arrives, the panel opened in a browser on this
   computer, or another program here that asks the agent's local address, can read it too, as every other panel event.
   The agent never stores the title or text in a file or in its log; the log keeps only counts and error types. The phone
-  shows them for the session only and never persists them. The **Title only** switch omits the body text entirely, and
-  burst limiting caps each app to 10 notifications every 10 seconds (with a summary for held ones). Turning the switch
+  shows them for the session only and never persists them. The **Title only** switch omits the body text entirely and keeps the notification's own
+  picture off the phone too (the app's icon is still sent), and burst limiting caps each app to 10 notifications every 10 seconds (with a summary for held ones). Turning the switch
   off, or removing the last app from the allow-list, stops `dbus-monitor` within five seconds and drops anything read
   but not yet sent, held summaries included; an app removed from the list gets no summary either.
 - **Mouse control for the Trackpad widget**: touches and scroll gestures from the Android or iOS app are sent directly
@@ -608,14 +647,13 @@ prompt details (session ID, workspace, working directory, tool, action details a
 agent. The paired phone receives the prompt and replies over USB or pinned TLS over Wi-Fi. Turn off **Ask on
 the phone** in WorkBuddy's settings section, disable the widget's approval option or remove the hook to stop it.
 
-WorkBuddy's own SQLite store at `~/.workbuddy/workbuddy.db` is not read yet. This PR adds only the read-only
-infrastructure for it: when a reader is wired up, the agent will open the store (and its `workbuddy.db-wal`
-write-ahead log, where committed writes may live) with `query_only` set — never writing, migrating or
-checkpointing it — and use only the `sessions` table's own fields: status, timestamps, identifiers, and the
-chat's title only while chat-title sharing is on. No prompt text or chat content would be read from the
-database, and nothing from it is written to disk by PhoneBox. No such reader is active in this PR: the WorkBuddy
-session-history and live-status readers still use only the session JSON and transcript JSONL described above,
-so no WorkBuddy data is read from this database yet.
+When **Show WorkBuddy sessions** is on, the session-history reader also opens WorkBuddy's own SQLite store at
+`~/.workbuddy/workbuddy.db`, together with its `workbuddy.db-wal` write-ahead log when one is present (committed
+writes may live there). The agent opens it read-only with `query_only` set — it never writes, migrates or
+checkpoints the store. Only the `sessions` table's own fields are used: status, timestamps and identifiers to
+list past sessions, and the chat's title only while chat-title sharing is on. The live-status reader does not
+open this database; it uses status files and transcripts to tell whether a chat is still running. No prompt
+text or chat content is read from the database, and nothing from it is written to disk by PhoneBox.
 
 WorkBuddy's **Always allow** is off by default (Settings › General › WorkBuddy › *Offer Always allow on the phone for
 requests that only read files on this computer*). With it on, the card of a request that only reads files here
@@ -667,18 +705,19 @@ What each of the two folders is read for:
 
 Both are per-chat facts about your own work, so both switches start off. `~/.workbuddy/models.json` is never opened: it
 holds API keys in plain text, and no part of PhoneBox reads it — not even the model names in it. The model names the
-usage card below shows come from the usage file, not from it.
+per-task usage block below shows come from that task's own transcript, not from it.
 
-WorkBuddy usage totals are off by default too. They are turned on by Settings › General › WorkBuddy › *Show token and
-credit totals in the session details (today, this month, busiest models)*, and are read only while that switch and
-**Show WorkBuddy sessions** are both on; otherwise `~/.workbuddy/model-usage-transcripts.json` is not opened. With both
-on, the agent reads that file (one over 4 MB is skipped unread) and sends the phone, inside the WorkBuddy "work"
-frame: today's and this month's calls, tokens and credit (by the computer's local date), and the three most-called
-models, each with its name, calls, tokens and credit. Model names are sent and nothing else that names something: the
-file's per-project section, whose entries name folders on this computer, is parsed with the rest of the file but
-nothing in it is kept or sent, and a model name that looks like a local path is cut to its last part. The file holds no
-prompt or chat text. The parsed totals are kept in memory and read again only when the file's write time or size
-changes or the date turns; nothing is written to disk.
+The per-task usage block in a WorkBuddy chat's details panel is gated by two switches: until both *Show
+token and credit totals in the session details* and **Show WorkBuddy sessions** are on, the phone's `/api/work/usage`
+request opens no transcript at all. With both on, the agent lists the transcript file names under
+`~/.workbuddy/projects/` to find its index, then opens only the one transcript named after the chat whose
+details you opened — `~/.workbuddy/projects/<workspace>/<session-id>.jsonl` — and walks it line by line. A file over
+256 MB is skipped unread. The whole file is parsed, but only each assistant turn's total tokens and credit, the day it
+happened, and up to six model names are kept; those numbers and names are all that leaves this computer. Prompt text,
+replies, tool output and every project path in the transcript are parsed past and never kept or sent, and a model name
+that looks like a local path is cut to its last part. Other chats' transcripts are only listed by name, never opened
+for this block. These are that one task's own totals, counted only from its transcript. The parsed answer is held in
+memory and reused while the file's size, write time and the date stay unchanged; nothing is written to disk.
 
 ## Connections made by default
 
@@ -725,7 +764,7 @@ only while a page shows it.
 | Gitea widget (off by default) | The address of your own Gitea server only, with GET requests (redirects are not followed): the address must be https, unless the server is on this computer or in the local network; every 5 minutes while Gitea is on in **Settings › General › Gitea** and a Gitea widget is on an enabled page; after a failure 1 minute later, then 2, 4, 8 and 15 minutes while the failures continue. After Gitea refuses the token, nothing until the token or the address changes (or the agent restarts); turning Gitea off and on does not send it again. Turn off Gitea, clear the token, or remove the widget to stop requests (a reading under way stops asking too). Turning Gitea off or removing the widget keeps the token in `config.json`; clear it and save to remove it, and the previous copy stays in `config.json.bak` until the save after that, so to retire a token, delete it in Gitea. See [docs/GITEA.md](docs/GITEA.md) | Your access token in the `Authorization` header. Gitea returns your login name (used on this computer to pick out your own pull requests, and shown on the widget), the open pull requests waiting for your review, your own open pull requests (repository, number, title, author, draft state, time) and the unread notification threads. The phone gets, for each pull request, the repository's name, its number, its title, its author, whether it is a draft, its CI state and when it changed, your Gitea login name, and the number of unread notifications. With the widget's **List the unread notifications** on (off by default), the titles of the newest unread notifications too. Never the server's address, the token, a branch name or a link. All of it is kept in memory only |
 | Mail (off by default) | The IMAP servers you enter in **Settings › General › Mail** (for example `imap.gmail.com`), on port 993 with TLS, or with STARTTLS that must succeed; the certificate is always checked, with no switch to skip it, including whether it was revoked: when the system has no recent answer cached, that check asks the OCSP or CRL addresses the certificate names (servers of the authority that issued it, not of your mail provider). Once **Count unread mail** is on, an account is counted only while a **Mail** widget on an enabled page shows it or an enabled **there is unread mail** rule names it, every 2 minutes by default (never less than 1); after the server refuses the password, not again until the account changes. **Test** signs in once. Turn off Mail, remove the account, or remove the widget and the rule to stop. The previous password stays in `config.json.bak` until the next save, so to retire one, revoke the app password at your provider. See [docs/MAIL.md](docs/MAIL.md) | Your user name and password, inside TLS and once per count (`AUTHENTICATE PLAIN` when the server offers it, otherwise `LOGIN`), then `STATUS folder (UNSEEN)` for each folder you listed and `LOGOUT`. STATUS does not open the folder: nothing is marked read and no message, header or body is fetched. The server answers with the unread count of each folder. To the OCSP or CRL addresses: the certificate's issuer and serial number (OCSP), or a download of the authority's revocation list (CRL); nothing about your account |
 | Game library widget | `store.steampowered.com` (its public store search, no account or key) and `shared.steamstatic.com` (the store's art), off until you turn on a Game library widget's **Covers from the Steam store**. Then asked by the agent, one request at a time in the background, for each game found outside Steam that has no cover yet: its name is searched, and when a result has the same name its 600 × 900 art is downloaded and kept in `game-covers` next to the log. Each game is looked up once; one the store does not have is asked again after a week. After a failure nothing is asked for a while (1 minute, doubling up to 30, or as long as the store's Retry-After asks), and the game that failed is asked again only after an hour (doubling up to a day). The art and index entries of the games no longer found are deleted. The phone never contacts them. Turn the option off or remove the widget to stop the requests | The names of the games found on this computer outside Steam (a program's product name, a folder's name), and a `PhoneBox/<version> (+https://github.com/ersinkoc/phonebox)` user agent; nothing about you |
-| Synced lyrics widget | `lrclib.net` (LRCLIB, free and open, no account), off until you turn on a Synced lyrics widget's **Look up lyrics on LRCLIB** (per widget). Then asked by the agent when a song starts, only for a widget on an enabled page with the option on; the phone never contacts it. The exact lookup sends the title, artist, album and length; when it finds nothing (or the song is longer than an hour), a search sends the title and artist only. A song is asked again only once its answer has expired or was dropped from the 100. Answers are kept in memory only, never on disk: an answer is reused for 6 hours for a song that was found and 30 minutes for one that was not, at most 100 songs; an expired answer is dropped the next time any widget asks for lyrics, and all of them when the agent stops; after a failure nothing is asked for a while (1 minute, doubling up to 30, or as long as LRCLIB's Retry-After asks). Turn the option off or remove the widget to stop the requests | The title, artist, album and length of the track playing on this computer, and a `PhoneBox/<version> (+https://github.com/ersinkoc/phonebox)` user agent; nothing about you |
+| Synced lyrics widget | `lrclib.net` (LRCLIB, free and open, no account), off until you turn on a Synced lyrics widget's **Look up lyrics on LRCLIB** (per widget) or a media widget's **Look up lyrics on LRCLIB** option. Then asked by the agent when a song starts, only for a widget on an enabled page with the option on; the phone never contacts it. The exact lookup sends the title, artist, album and length; when it finds nothing (or the song is longer than an hour), a search sends the title and artist only. A song is asked again only once its answer has expired or was dropped from the 100. Answers are kept in memory only, never on disk: an answer is reused for 6 hours for a song that was found and 30 minutes for one that was not, at most 100 songs; an expired answer is dropped the next time any widget asks for lyrics, and all of them when the agent stops; after a failure nothing is asked for a while (1 minute, doubling up to 30, or as long as LRCLIB's Retry-After asks). Turn the option off or remove the widget to stop the requests | The title, artist, album and length of the track playing on this computer, and a `PhoneBox/<version> (+https://github.com/ersinkoc/phonebox)` user agent; nothing about you |
 | Stocks widget (phone) | `qt.gtimg.cn` (Tencent), and `proxy.finance.qq.com` for intraday charts. The agent requests data over HTTPS for the saved watchlist when a Stocks widget on an enabled page asks for it. Remove the widget to stop the requests | The watchlist codes you chose (e.g. `sh000001`); nothing about you |
 | Stock forum widget (phone) | `guba.eastmoney.com` and `gbapi.eastmoney.com` (East Money), only while an enabled page shows a Stock forum widget; the agent requests the configured code over HTTPS, caching successful answers for ten minutes and failures for five minutes. Remove the widget to stop the requests | The stock code of the forum (a 6-digit code you chose); nothing about you |
 | GitHub widget | `api.github.com`, through your own GitHub CLI (`gh`). The phone gets your pull requests and the number of unread notifications; the notifications' titles, repositories, reasons and times only while a GitHub widget on an enabled page has **List the unread notifications** on (off by default). They come from every repository you watch, private and organisation ones included, and from security alerts and CI runs | Whatever `gh` sends with its own sign-in |
@@ -765,6 +804,7 @@ only while a page shows it.
 | OSC controls (Control Deck) | The OSC host and port you configure, over UDP | The control value |
 | Antigravity quota through its CLI | Whatever the Antigravity CLI contacts with its own sign-in (PhoneBox only starts it) | Decided by the CLI |
 | Webhooks | Inbound only: scripts and services you set up post to the agent | Nothing is sent out |
+| Claude Code on other machines (off by default) | Inbound only: the machines you add under **Settings › General › Claude Code on other machines** post their Claude Code hooks to the agent's Wi-Fi port (TLS, this computer's certificate key pinned by their `curl`), each with its own key, every time Claude Code there runs those hooks. Turning the switch off, removing a machine or giving it a new key makes the agent refuse its requests, but does not stop the machine from sending them: the hooks there keep sending the key and what they carry until you delete the PhoneBox hook entries from `~/.claude/settings.json` on that machine, and `~/.claude/phonebox-hook.key` with them | Nothing is sent out. The other machine sends what the local hooks send: the session id, the folder, the tool request (for a Write, the file's content), and at the end of a turn Claude's last reply. The phone gets the same card as for this computer, with the name you gave the machine (taken from the key that matched, never from the request) and a Remote mark; Claude's last reply goes to the phone only while "Show the conversation on the phone" is on. Your answer goes back to that machine over the same connection. Nothing is stored; `agent.log` has the same line as for a card from this computer (the tool's title and the project), plus the machine's name, and never the key, the command or your answer. The key stays in `config.json` here and in `~/.claude/phonebox-hook.key` there |
 | Setup scripts (`setup.ps1`, `setup.sh`), when you run them | `raw.githubusercontent.com` (the script), `api.github.com` and `github.com` (release info and downloads); only for what is missing and after asking: winget, Homebrew or your distribution's package servers, or `dl.google.com` (adb) | The requests themselves; nothing about you or the computer. With `gh` 2.93.0 or later signed in, the GitHub CLI checks the build provenance with its own sign-in, which also contacts `tuf-repo.github.com` and Sigstore's servers (`tuf-repo-cdn.sigstore.dev`) |
 
 When the phone has no internet connection of its own, the agent can fetch the public widget feeds above (Open-Meteo,
